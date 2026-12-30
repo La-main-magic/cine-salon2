@@ -3,6 +3,11 @@
   "version": "1.0.0",
   "private": true,
   "description": "Salons de visionnage temporaires avec partage d'écran WebRTC",
-  "scripts": {"start": "node server.js"},
-  "dependencies": {"express": "^4.21.2", "socket.io": "^4.8.1"}
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
 }
