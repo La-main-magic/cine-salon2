@@ -9,7 +9,7 @@ let localStream = null;
 
 const peers = new Map();
 
-const config = {
+const rtcConfig = {
   iceServers: [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" }
@@ -17,7 +17,23 @@ const config = {
 };
 
 // -----------------------------
-// CONNEXION AU SERVEUR
+// MESSAGES
+// -----------------------------
+
+function msg(id, text) {
+  const el = $(id);
+  if (el) el.textContent = text || "";
+}
+
+function updateCount() {
+  if ($("viewerCount")) {
+    $("viewerCount").textContent =
+      `${peers.size + 1} personne${peers.size ? "s" : ""}`;
+  }
+}
+
+// -----------------------------
+// SOCKET.IO
 // -----------------------------
 
 socket.on("connect", () => {
@@ -27,6 +43,8 @@ socket.on("connect", () => {
   $("joinBtn").disabled = false;
 
   msg("homeMessage", "");
+
+  console.log("Connecté au serveur :", socket.id);
 });
 
 socket.on("disconnect", () => {
@@ -35,26 +53,16 @@ socket.on("disconnect", () => {
   $("createBtn").disabled = true;
   $("joinBtn").disabled = true;
 
-  msg("homeMessage", "Connexion au serveur perdue. Actualise la page.");
+  msg("homeMessage", "Connexion au serveur perdue.");
 });
 
-socket.on("connect_error", err => {
-  console.error(err);
+socket.on("connect_error", error => {
+  console.error(error);
   msg("homeMessage", "Impossible de contacter le serveur.");
 });
 
-function msg(id, text) {
-  const element = $(id);
-  if (element) element.textContent = text || "";
-}
-
-function updateCount() {
-  $("viewerCount").textContent =
-    `${peers.size + 1} personne${peers.size ? "s" : ""}`;
-}
-
 // -----------------------------
-// AFFICHAGE DU SALON
+// SALONS
 // -----------------------------
 
 function showRoom(code) {
@@ -67,10 +75,6 @@ function showRoom(code) {
 
   updateCount();
 }
-
-// -----------------------------
-// CREATION DU SALON
-// -----------------------------
 
 $("createBtn").onclick = () => {
   if (!socketReady) return;
@@ -86,10 +90,6 @@ $("createBtn").onclick = () => {
   });
 };
 
-// -----------------------------
-// REJOINDRE UN SALON
-// -----------------------------
-
 $("joinBtn").onclick = () => {
   if (!socketReady) return;
 
@@ -101,24 +101,17 @@ $("joinBtn").onclick = () => {
 
   socket.emit("join-room", code, result => {
     if (!result?.ok) {
-      return msg("homeMessage", result?.error || "Impossible de rejoindre.");
+      return msg("homeMessage", result?.error);
     }
 
     showRoom(code);
 
-    // Le nouvel arrivant initie les connexions.
-    result.peers.forEach(id => makePeer(id, true));
+    result.peers.forEach(id => createPeer(id, true));
   });
 };
 
-// -----------------------------
-// COPIER LE CODE
-// -----------------------------
-
 $("roomCode").addEventListener("input", e => {
-  e.target.value = e.target.value
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, "");
+  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 });
 
 $("copyBtn").onclick = async () => {
@@ -131,76 +124,88 @@ $("copyBtn").onclick = async () => {
 };
 
 // -----------------------------
-// CREATION DES CONNEXIONS WEBRTC
+// CREATION WEBRTC
 // -----------------------------
 
-function makePeer(id, initiator) {
+function createPeer(id, initiator) {
   if (peers.has(id)) return peers.get(id);
 
-  const pc = new RTCPeerConnection(config);
+  const pc = new RTCPeerConnection(rtcConfig);
 
   const state = {
     pc,
-    makingOffer: false,
-    ignoreOffer: false,
-    pendingCandidates: [],
     videoSender: null,
-    audioSender: null
+    audioSender: null,
+    pendingCandidates: [],
+    makingOffer: false
   };
 
   peers.set(id, state);
 
-  // Préparer les pistes dès le début.
-  const videoTransceiver = pc.addTransceiver("video", {
+  // Préparer les pistes vidéo et audio.
+  const video = pc.addTransceiver("video", {
     direction: "sendrecv"
   });
 
-  const audioTransceiver = pc.addTransceiver("audio", {
+  const audio = pc.addTransceiver("audio", {
     direction: "sendrecv"
   });
 
-  state.videoSender = videoTransceiver.sender;
-  state.audioSender = audioTransceiver.sender;
+  state.videoSender = video.sender;
+  state.audioSender = audio.sender;
 
   updateCount();
 
-  // Recevoir les flux vidéo et audio.
-  pc.ontrack = event => {
-    let video = document.getElementById("video-" + id);
+  // Réception des vidéos.
+  pc.ontrack = async event => {
+    console.log("Piste reçue :", event.track.kind);
 
-    if (!video) {
+    let element = $("video-" + id);
+
+    if (!element) {
       $("emptyState").classList.add("hidden");
 
-      video = document.createElement("video");
-      video.id = "video-" + id;
-      video.autoplay = true;
-      video.playsInline = true;
-      video.setAttribute("playsinline", "");
+      element = document.createElement("video");
 
-      $("videoStage").appendChild(video);
+      element.id = "video-" + id;
+      element.autoplay = true;
+      element.playsInline = true;
+      element.muted = true;
+      element.controls = true;
+
+      element.style.width = "100%";
+      element.style.height = "100%";
+      element.style.objectFit = "contain";
+      element.style.background = "#000";
+
+      $("videoStage").appendChild(element);
     }
 
     if (event.streams && event.streams[0]) {
-      video.srcObject = event.streams[0];
+      element.srcObject = event.streams[0];
     } else {
-      let stream = video.srcObject;
-
-      if (!stream) {
-        stream = new MediaStream();
-        video.srcObject = stream;
+      if (!element.srcObject) {
+        element.srcObject = new MediaStream();
       }
 
-      if (!stream.getTracks().some(t => t.id === event.track.id)) {
-        stream.addTrack(event.track);
+      const exists = element.srcObject
+        .getTracks()
+        .some(track => track.id === event.track.id);
+
+      if (!exists) {
+        element.srcObject.addTrack(event.track);
       }
     }
 
-    video.play().catch(err => {
-      console.warn("Lecture vidéo en attente :", err);
-    });
+    try {
+      await element.play();
+      console.log("Lecture distante démarrée !");
+    } catch (error) {
+      console.warn("Lecture automatique bloquée :", error);
+    }
   };
 
-  // Envoyer les candidats ICE.
+  // Candidats ICE.
   pc.onicecandidate = event => {
     if (event.candidate) {
       socket.emit("signal", {
@@ -210,35 +215,37 @@ function makePeer(id, initiator) {
     }
   };
 
-  // Surveillance de la connexion.
-  pc.onconnectionstatechange = () => {
-    console.log("Connexion avec", id, ":", pc.connectionState);
+  pc.oniceconnectionstatechange = () => {
+    console.log(id, "ICE :", pc.iceConnectionState);
 
-    if (pc.connectionState === "failed") {
-      msg("roomMessage", "Connexion impossible avec un participant. Vérifie le réseau.");
-      removePeer(id);
-    }
-
-    if (pc.connectionState === "closed") {
-      removePeer(id);
+    if (pc.iceConnectionState === "failed") {
+      msg("roomMessage", "Connexion vidéo impossible. Vérifie le réseau.");
     }
   };
 
-  // Le nouvel arrivant crée une offre.
-  if (initiator) {
-    createOffer(id, state);
-  }
+  pc.onconnectionstatechange = () => {
+    console.log(id, "WebRTC :", pc.connectionState);
 
-  // Si un partage est déjà en cours, l'envoyer au nouvel arrivant.
+    if (pc.connectionState === "failed") {
+      msg("roomMessage", "La connexion vidéo a échoué.");
+    }
+  };
+
+  // Si un partage est déjà actif.
   if (localStream) {
     attachStream(state);
+  }
+
+  // Un seul participant crée l'offre.
+  if (initiator) {
+    createOffer(id, state);
   }
 
   return state;
 }
 
 // -----------------------------
-// CREER UNE OFFRE
+// OFFRE WEBRTC
 // -----------------------------
 
 async function createOffer(id, state) {
@@ -258,15 +265,15 @@ async function createOffer(id, state) {
       }
     });
 
-  } catch (err) {
-    console.error("Erreur création offre :", err);
+  } catch (error) {
+    console.error("Erreur offre :", error);
   } finally {
     state.makingOffer = false;
   }
 }
 
 // -----------------------------
-// AJOUTER LE PARTAGE AUX PARTICIPANTS
+// PARTAGE AUX PARTICIPANTS
 // -----------------------------
 
 async function attachStream(state) {
@@ -278,8 +285,8 @@ async function attachStream(state) {
   try {
     await state.videoSender.replaceTrack(videoTrack);
     await state.audioSender.replaceTrack(audioTrack);
-  } catch (err) {
-    console.error("Erreur envoi du partage :", err);
+  } catch (error) {
+    console.error("Erreur envoi du flux :", error);
   }
 }
 
@@ -288,44 +295,35 @@ async function attachStream(state) {
 // -----------------------------
 
 socket.on("peer-joined", ({ id }) => {
-  // Le participant déjà présent attend l'offre du nouvel arrivant.
-  makePeer(id, false);
+  createPeer(id, false);
 });
 
 // -----------------------------
-// RECEPTION DES SIGNAUX WEBRTC
+// SIGNALISATION
 // -----------------------------
 
 socket.on("signal", async ({ from, data }) => {
-  const state = makePeer(from, false);
+  const state = createPeer(from, false);
   const pc = state.pc;
 
   try {
     if (data.description) {
       const description = data.description;
 
-      const offerCollision =
-        description.type === "offer" &&
-        (state.makingOffer || pc.signalingState !== "stable");
-
-      state.ignoreOffer = !false && offerCollision;
-
-      if (state.ignoreOffer) {
-        console.warn("Offre concurrente ignorée :", from);
-        return;
-      }
-
-      await pc.setRemoteDescription(description);
-
-      // Ajouter les candidats reçus avant la description distante.
-      while (state.pendingCandidates.length) {
-        const candidate = state.pendingCandidates.shift();
-
-        await pc.addIceCandidate(candidate);
-      }
-
       if (description.type === "offer") {
-        // Si un partage est en cours, ses pistes sont déjà préparées.
+        if (state.makingOffer || pc.signalingState !== "stable") {
+          console.warn("Offre concurrente ignorée.");
+          return;
+        }
+
+        await pc.setRemoteDescription(description);
+
+        while (state.pendingCandidates.length) {
+          await pc.addIceCandidate(
+            state.pendingCandidates.shift()
+          );
+        }
+
         await attachStream(state);
 
         const answer = await pc.createAnswer();
@@ -338,6 +336,15 @@ socket.on("signal", async ({ from, data }) => {
             description: pc.localDescription
           }
         });
+
+      } else if (description.type === "answer") {
+        await pc.setRemoteDescription(description);
+
+        while (state.pendingCandidates.length) {
+          await pc.addIceCandidate(
+            state.pendingCandidates.shift()
+          );
+        }
       }
 
     } else if (data.candidate) {
@@ -349,18 +356,14 @@ socket.on("signal", async ({ from, data }) => {
       }
     }
 
-  } catch (err) {
-    console.error("Erreur de signalisation :", err);
-
-    msg(
-      "roomMessage",
-      "Problème de connexion avec un participant. Réessaie."
-    );
+  } catch (error) {
+    console.error("Erreur signalisation :", error);
+    msg("roomMessage", "Erreur de connexion vidéo.");
   }
 });
 
 // -----------------------------
-// DEPART D'UN PARTICIPANT
+// DEPART PARTICIPANT
 // -----------------------------
 
 socket.on("peer-left", ({ id }) => {
@@ -375,7 +378,7 @@ function removePeer(id) {
     peers.delete(id);
   }
 
-  document.getElementById("video-" + id)?.remove();
+  $("video-" + id)?.remove();
 
   if (!$("videoStage").querySelector("video")) {
     $("emptyState").classList.remove("hidden");
@@ -385,15 +388,14 @@ function removePeer(id) {
 }
 
 // -----------------------------
-// DEMARRER LE PARTAGE D'ECRAN
+// DEMARRER LE PARTAGE
 // -----------------------------
 
 $("shareBtn").onclick = async () => {
-
   if (!navigator.mediaDevices?.getDisplayMedia) {
     return msg(
       "roomMessage",
-      "Le partage nécessite Chrome ou Edge sur une connexion HTTPS."
+      "Le partage nécessite Chrome ou Edge en HTTPS."
     );
   }
 
@@ -407,10 +409,9 @@ $("shareBtn").onclick = async () => {
       audio: true
     });
 
-    // Affichage local.
     $("emptyState").classList.add("hidden");
 
-    let preview = document.getElementById("localPreview");
+    let preview = $("localPreview");
 
     if (!preview) {
       preview = document.createElement("video");
@@ -419,7 +420,10 @@ $("shareBtn").onclick = async () => {
       preview.autoplay = true;
       preview.muted = true;
       preview.playsInline = true;
-      preview.setAttribute("playsinline", "");
+
+      preview.style.width = "100%";
+      preview.style.height = "100%";
+      preview.style.objectFit = "contain";
 
       $("videoStage").appendChild(preview);
     }
@@ -428,39 +432,27 @@ $("shareBtn").onclick = async () => {
 
     await preview.play().catch(() => {});
 
-    // Envoyer les pistes à tous les participants.
-    const tasks = [];
-
-    for (const state of peers.values()) {
-      tasks.push(attachStream(state));
-    }
-
-    await Promise.all(tasks);
+    // Envoyer le flux à tous les participants.
+    await Promise.all(
+      [...peers.values()].map(state => attachStream(state))
+    );
 
     $("shareBtn").disabled = true;
     $("stopBtn").disabled = false;
 
     const videoTrack = localStream.getVideoTracks()[0];
 
-    if (videoTrack) {
-      videoTrack.onended = () => stopShare();
-    }
+    videoTrack.onended = stopShare;
 
-    msg(
-      "roomMessage",
-      "Partage démarré ! Les participants peuvent maintenant voir ton écran."
-    );
+    msg("roomMessage", "Partage d'écran démarré !");
 
-  } catch (err) {
-    console.error("Erreur partage :", err);
+  } catch (error) {
+    console.error("Erreur partage :", error);
 
     localStream = null;
 
-    if (err.name !== "NotAllowedError") {
-      msg(
-        "roomMessage",
-        "Impossible de démarrer le partage. Vérifie les autorisations du navigateur."
-      );
+    if (error.name !== "NotAllowedError") {
+      msg("roomMessage", "Impossible de démarrer le partage.");
     }
   }
 };
@@ -476,28 +468,21 @@ async function stopShare() {
 
   localStream = null;
 
-  // Retirer les pistes sans fermer les connexions.
-  const tasks = [];
-
-  for (const state of peers.values()) {
-    tasks.push(
+  await Promise.allSettled(
+    [...peers.values()].flatMap(state => [
       state.videoSender.replaceTrack(null),
       state.audioSender.replaceTrack(null)
-    );
-  }
+    ])
+  );
 
-  await Promise.allSettled(tasks);
+  stream.getTracks().forEach(track => track.stop());
 
-  stream.getTracks().forEach(track => {
-    track.stop();
-  });
-
-  document.getElementById("localPreview")?.remove();
+  $("localPreview")?.remove();
 
   $("shareBtn").disabled = false;
   $("stopBtn").disabled = true;
 
-  msg("roomMessage", "Tu as arrêté le partage d'écran.");
+  msg("roomMessage", "Partage arrêté.");
 
   if (!$("videoStage").querySelector("video")) {
     $("emptyState").classList.remove("hidden");
@@ -530,7 +515,7 @@ $("leaveBtn").onclick = async () => {
 };
 
 // -----------------------------
-// FERMETURE DE LA PAGE
+// FERMETURE
 // -----------------------------
 
 window.addEventListener("beforeunload", () => {
